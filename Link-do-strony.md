@@ -49,7 +49,16 @@ moveSys := engine.RegisterSystemFunc(func(cb *ecs.Commands, d time.Duration) {
     }
 })
 ```
-### Step 4: Define the Execution Plan
+### Step 6: Structural Changes with Command Buffers
+Inside systems, you must not modify the world state (adding/removing components or entities) directly through the engine. Instead, use the cb `*ecs.Commands` object. All operations on `cb` are buffered and applied only when `ctx.Sync()` is called in the Execution Plan.
+Function | Description
+-- | --
+`cb.CreateEntity()` | Creates a new entity. The ID is reserved immediately, but it is fully indexed only after Sync().
+`cb.RemoveEntity(e)` | Schedules the total removal of an entity and all its attached components.
+`ecs.AssignComponent(cb, e, info, val)` | Schedules adding a new component to an existing entity.
+`cb.RemoveComponent(e, info)` | Schedules the removal of a specific component type from an entity.
+
+### Step 5: Define the Execution Plan
 The **Execution Plan** tells GOKe in what order to run systems and when to synchronize changes.
 
 - `ctx.Run()`: Runs systems sequentially.
@@ -62,7 +71,7 @@ engine.SetExecutionPlan(func(ctx ecs.ExecutionContext, d time.Duration) {
     ctx.Run(judgeSys, d)               // Run logic after sync
 })
 ```
-### Step 5: The Game Loop
+### Step 6: The Game Loop
 Advance the engine state by calling `Tick()` in your main loop.
 ```go
 for {
@@ -76,54 +85,114 @@ This complete example demonstrates a parallel-ready dice game where players plac
 package main
 
 import (
-    "fmt"
-    "math/rand"
-    "time"
-    "github.com/kjkrol/goke/ecs"
+	"fmt"
+	"math/rand"
+	"time"
+
+	"github.com/kjkrol/goke/ecs"
 )
+
+// --- Components ---
 
 type Dice struct{ Value int }
 type Player struct{ Bet int }
-type GameState struct {
-    Turn     int
-    Finished bool
-}
+
+// Winner is a tag component (empty struct) used to mark winning entities.
+type Winner struct{}
+
+// Global application state
+var gameFinished = false
+var turnCounter = 0
 
 func main() {
-    engine := ecs.NewEngine()
+	// 1. Initialize the engine
+	engine := ecs.NewEngine()
 
-    // Setup entities
-    diceEnt := engine.CreateEntity()
-    ecs.SetComponent(engine, diceEnt, Dice{Value: 0})
+	// Register component types (optimal for performance)
+	winnerType := ecs.RegisterComponent[Winner](engine)
 
-    p1 := engine.CreateEntity()
-    ecs.SetComponent(engine, p1, Player{Bet: 0})
+	// 2. Setup Entities & Components
+	diceEnt := engine.CreateEntity()
+	ecs.SetComponent(engine, diceEnt, Dice{Value: 0})
 
-    stateEnt := engine.CreateEntity()
-    ecs.SetComponent(engine, stateEnt, GameState{Turn: 0, Finished: false})
+	// Setup player entities
+	p1 := engine.CreateEntity()
+	ecs.SetComponent(engine, p1, Player{Bet: 0})
 
-    // Views
-    vDice := ecs.NewView1[Dice](engine)
-    vPlayers := ecs.NewView1[Player](engine)
+	p2 := engine.CreateEntity()
+	ecs.SetComponent(engine, p2, Player{Bet: 0})
 
-    // System: Roll
-    rollSys := engine.RegisterSystemFunc(func(cb *ecs.Commands, d time.Duration) {
-        for res := range vDice.Values() {
-            res.V1.Value = rand.Intn(6) + 1
-        }
-    })
+	// 3. Define Views (for system filtering)
+	vDice := ecs.NewView1[Dice](engine)
+	vPlayers := ecs.NewView1[Player](engine)
+	vWinners := ecs.NewView1[Winner](engine)
 
-    // Execution Plan
-    engine.SetExecutionPlan(func(ctx ecs.ExecutionContext, d time.Duration) {
-        ctx.RunParallel(d, rollSys) // Parallel-ready
-        ctx.Sync()
-    })
+	// 4. Register Systems
 
-    // Game Loop
-    for i := 0; i < 5; i++ {
-        engine.Tick(16 * time.Millisecond)
-        d, _ := ecs.GetComponent[Dice](engine, diceEnt)
-        fmt.Printf("Roll %d: %d\n", i+1, d.Value)
-    }
+	// System A: Roll the dice
+	rollSys := engine.RegisterSystemFunc(func(cb *ecs.Commands, d time.Duration) {
+		for res := range vDice.Values() {
+			res.V1.Value = rand.Intn(6) + 1
+		}
+	})
+
+	// System B: Players place their bets
+	betSys := engine.RegisterSystemFunc(func(cb *ecs.Commands, d time.Duration) {
+		for res := range vPlayers.Values() {
+			res.V1.Bet = rand.Intn(6) + 1
+		}
+	})
+
+	// System C: Judge the results
+	judgeSys := engine.RegisterSystemFunc(func(cb *ecs.Commands, d time.Duration) {
+		if gameFinished {
+			return
+		}
+		turnCounter++
+
+		dice, _ := ecs.GetComponent[Dice](engine, diceEnt)
+		fmt.Printf("🎲 Turn %d | Dice Result: %d\n", turnCounter, dice.Value)
+
+		for res := range vPlayers.All() {
+			fmt.Printf("   Player %d bet: %d\n", res.Entity, res.V1.Bet)
+			if res.V1.Bet == dice.Value {
+				gameFinished = true
+				// Defer the assignment of the Winner tag to the next Sync point
+				ecs.AssignComponent(cb, res.Entity, winnerType, Winner{})
+			}
+		}
+	})
+
+	// System D: Display winners (Reactive System)
+	displayWinnerSys := engine.RegisterSystemFunc(func(cb *ecs.Commands, d time.Duration) {
+		for res := range vWinners.All() {
+			fmt.Printf("🏆 VICTORY! Entity %d is marked as a Winner!\n", res.Entity)
+		}
+	})
+
+	// 5. Define Execution Plan
+	engine.SetExecutionPlan(func(ctx ecs.ExecutionContext, d time.Duration) {
+		// Run data updates in parallel
+		ctx.RunParallel(d, rollSys, betSys)
+		ctx.Sync()
+
+		// Run judgment logic
+		ctx.Run(judgeSys, d)
+
+		// Crucial: Sync applies the Winner tag from judgeSys
+		ctx.Sync()
+
+		// Now the display system will see the entities in vWinners
+		ctx.Run(displayWinnerSys, d)
+	})
+
+	// 6. Simulation Loop
+	fmt.Println("Starting GOKe Dice Game Simulation...")
+	for !gameFinished {
+		engine.Tick(16 * time.Millisecond)
+		time.Sleep(200 * time.Millisecond)
+	}
+
+	fmt.Println("Simulation ended.")
 }
 ```
