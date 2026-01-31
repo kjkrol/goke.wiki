@@ -30,7 +30,7 @@ In fields like **FinTech** or **Real-time Telemetry**, unpredictable GC pauses a
 High-speed filtering and updating of complex state objects (e.g., thousands of sensors in a power grid) using constant-time archetype masks.
 
 ## Documentation Index
-* [Getting Started](Link-do-strony)
+* [Getting Started](https://github.com/kjkrol/goke/wiki/Getting-Started-with-GOKe)
 * [Core Concepts: Archetypes & Views](Link-do-strony)
 * [Systems & Execution Planning](Link-do-strony)
 * [Benchmark Results](Link-do-strony)
