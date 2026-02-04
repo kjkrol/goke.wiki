@@ -9,27 +9,30 @@ go get github.com/kjkrol/goke
 ```
 > Note: GOKe requires Go 1.23+ to take advantage of native range iterators.
 
-## 2. Core Workflow
-The typical GOKe workflow follows these steps:
-### Step 1: Initialize the Engine
-The engine is the heart of GOKe. It manages entities, components, and the execution of systems.
-```go
-engine := ecs.NewEngine()
-```
 ### Step 2: Entities & Components
-An Entity is just a unique ID. Components are plain Go structs that hold data.
 
-- **Create Entity:** `goke.EntityCreate(engine)`
-- **Attach Data:** Use `goke.EntityUpsertComponent[T](engine, data)` to attach data to an entity.
+An **Entity** is just a unique ID. **Components** are plain Go structs that hold data. To achieve maximum performance, the ECS stores these components in contiguous memory.
+
+* **Register Components:** Use `goke.RegisterComponent[T](ecs)`. This returns a `ComponentDesc` — a descriptor and unique type ID — which **must be cached and reused** to bypass reflection and unlock the fast-path for direct memory access.
+* **Create Entity:** `goke.CreateEntity(ecs)` allocates a new ID within the `Space2D[uint32]` plane.
+* **Attach Data:** Use `goke.EnsureComponent[T](ecs, entity, typeID)`. This returns a pointer to the component in memory, allowing for **zero-copy in-place updates**.
+
 ```go
-// Define components
+// 1. Define components
 type Position struct{ X, Y float32 }
 type Velocity struct{ X, Y float32 }
 
-// Create entity and add components
-player := engine.CreateEntity()
-goke.EntityUpsertComponent(engine, entity, Pos{X: 0, Y: 0})
-goke.EntityUpsertComponent(engine, entity, Vel{X: 1, Y: 1})
+// 2. Register types and CACHE the ComponentDesc handles
+posDesc := goke.RegisterComponent[Position](ecs)
+velDesc := goke.RegisterComponent[Velocity](ecs)
+
+// 3. Create entity
+entity := goke.CreateEntity(ecs)
+
+// 4. Attach data using the reused descriptors
+// Dereference the returned pointer for direct memory assignment
+*goke.EnsureComponent[Position](ecs, entity, posDesc) = Position{X: 100, Y: 100}
+*goke.EnsureComponent[Velocity](ecs, entity, velDesc) = Velocity{X: 5, Y: 0}
 ```
 ### Step 3: Views & System Registration
 **Views** allow systems to filter and iterate only over entities that have a specific set of components.
@@ -41,7 +44,7 @@ goke.EntityUpsertComponent(engine, entity, Vel{X: 1, Y: 1})
 view := goke.NewView2[Position, Velocity](engine)
 
 // Register a system
-moveSys := goke.SystemFuncRegister(engine, func(cb *goke.Commands, d time.Duration) {
+moveSys := goke.RegisterSystemFunc(ecs, func(schedule *goke.Schedule, d time.Duration) {
     for res := range view.Values() {
         pos, vel := res.V1, res.V2
         pos.X += vel.X
@@ -53,10 +56,10 @@ moveSys := goke.SystemFuncRegister(engine, func(cb *goke.Commands, d time.Durati
 Inside systems, you must not modify the world state (adding/removing components or entities) directly through the engine. Instead, use the cb `*goke.Commands` object. All operations on `cb` are buffered and applied only when `ctx.Sync()` is called in the Execution Plan.
 Function | Description
 -- | --
-`goke.CommandsCreateEntit(cb, e)` | Creates a new entity. The ID is reserved immediately, but it is fully indexed only after Sync().
-`goke.CommandsRemoveEntity(cb, e)` | Schedules the total removal of an entity and all its attached components.
-`goke.CommandsAddComponent(cb, e, info, val)` | Schedules adding a new component to an existing entity.
-`goke.CommandsRemoveComponent(cb, e, info)` | Schedules the removal of a specific component type from an entity.
+`goke.ScheduleCreateEntity(schedule, e)` | Creates a new entity. The ID is reserved immediately, but it is fully indexed only after Sync().
+`goke.ScheduleRemoveEntity(schedule, e)` | Schedules the total removal of an entity and all its attached components.
+`goke.ScheduleAddComponent(schedule, e, compDesc, val)` | Schedules adding a new component to an existing entity.
+`goke.ScheduleRemoveComponent(schedule, e, compDesc)` | Schedules the removal of a specific component type from an entity.
 
 ### Step 5: Define the Execution Plan
 The **Execution Plan** tells GOKe in what order to run systems and when to synchronize changes.
@@ -65,7 +68,7 @@ The **Execution Plan** tells GOKe in what order to run systems and when to synch
 - `ctx.RunParallel()`: Groups systems that don't share component access for multi-core execution.
 - `ctx.Sync()`: Applies all structural changes (creation/deletion/component changes) buffered in the Command Queue.
 ```go
-engine.SetExecutionPlan(func(ctx ecs.ExecutionContext, d time.Duration) {
+goke.Plan(ecs, func(ctx ecs.ExecutionContext, d time.Duration) {
     ctx.RunParallel(d, rollSys, betSys) // Runs independently
     ctx.Sync()                          // Wait and apply changes
     ctx.Run(judgeSys, d)               // Run logic after sync
@@ -75,7 +78,7 @@ engine.SetExecutionPlan(func(ctx ecs.ExecutionContext, d time.Duration) {
 Advance the engine state by calling `Tick()` in your main loop.
 ```go
 for {
-    engine.Tick(16 * time.Millisecond)
+    goke.Tick(ecs, time.Second/120)
 }
 ```
 
@@ -105,52 +108,54 @@ var gameFinished = false
 var turnCounter = 0
 
 func main() {
-	// 1. Initialize the engine
-	engine := goke.NewEngine()
+	// 1. Initialize the ecs
+	ecs := goke.New()
 
-	// Register component types (optimal for performance)
-	winnerType := goke.ComponentRegister[Winner](engine)
+	// Register component types
+	winnerType := goke.RegisterComponentType[Winner](ecs)
+	diceType := goke.RegisterComponentType[Dice](ecs)
+	playerType := goke.RegisterComponentType[Player](ecs)
 
 	// 2. Setup Entities & Components
-	diceEnt := goke.EntityCreate(engine)
-	goke.EntityUpsertComponent(engine, diceEnt, Dice{Value: 0})
+	diceEnt := goke.CreateEntity(ecs)
+	*goke.EnsureComponent[Dice](ecs, diceEnt, diceType) = Dice{Value: 0}
 
 	// Setup player entities
-	p1 := goke.EntityCreate(engine)
-	goke.EntityUpsertComponent(engine, p1, Player{Bet: 0})
+	p1 := goke.CreateEntity(ecs)
+	*goke.EnsureComponent[Player](ecs, p1, playerType) = Player{Bet: 0}
 
-	p2 := goke.EntityCreate(engine)
-	goke.EntityUpsertComponent(engine, p2, Player{Bet: 0})
+	p2 := goke.CreateEntity(ecs)
+	*goke.EnsureComponent[Player](ecs, p2, playerType) = Player{Bet: 0}
 
 	// 3. Define Views (for system filtering)
-	vDice := goke.NewView1[Dice](engine)
-	vPlayers := goke.NewView1[Player](engine)
-	vWinners := goke.NewView1[Winner](engine)
+	vDice := goke.NewView1[Dice](ecs)
+	vPlayers := goke.NewView1[Player](ecs)
+	vWinners := goke.NewView1[Winner](ecs)
 
 	// 4. Register Systems
 
 	// System A: Roll the dice
-	rollSys := goke.SystemFuncRegister(engine, func(cb *goke.Commands, d time.Duration) {
+	rollSys := goke.RegisterSystemFunc(ecs, func(cb *goke.Schedule, d time.Duration) {
 		for res := range vDice.Values() {
 			res.V1.Value = rand.Intn(6) + 1
 		}
 	})
 
 	// System B: Players place their bets
-	betSys := goke.SystemFuncRegister(engine, func(cb *goke.Commands, d time.Duration) {
+	betSys := goke.RegisterSystemFunc(ecs, func(cb *goke.Schedule, d time.Duration) {
 		for res := range vPlayers.Values() {
 			res.V1.Bet = rand.Intn(6) + 1
 		}
 	})
 
 	// System C: Judge the results
-	judgeSys := goke.SystemFuncRegister(engine, func(cb *goke.Commands, d time.Duration) {
+	judgeSys := goke.RegisterSystemFunc(ecs, func(schedule *goke.Schedule, d time.Duration) {
 		if gameFinished {
 			return
 		}
 		turnCounter++
 
-		dice, _ := goke.EntityGetComponent[Dice](engine, diceEnt)
+		dice, _ := goke.GetComponent[Dice](ecs, diceEnt, diceType)
 		fmt.Printf("🎲 Turn %d | Dice Result: %d\n", turnCounter, dice.Value)
 
 		for res := range vPlayers.All() {
@@ -158,30 +163,27 @@ func main() {
 			if res.V1.Bet == dice.Value {
 				gameFinished = true
 				// Defer the assignment of the Winner tag to the next Sync point
-				goke.CommandsAddComponent(cb, res.Entity, winnerType, Winner{})
+				goke.ScheduleAddComponent(schedule, res.Entity, winnerType, Winner{})
 			}
 		}
 	})
 
 	// System D: Display winners (Reactive System)
-	displayWinnerSys := goke.SystemFuncRegister(engine, func(cb *goke.Commands, d time.Duration) {
+	displayWinnerSys := goke.RegisterSystemFunc(ecs, func(cb *goke.Schedule, d time.Duration) {
 		for res := range vWinners.All() {
 			fmt.Printf("🏆 VICTORY! Entity %d is marked as a Winner!\n", res.Entity)
 		}
 	})
 
 	// 5. Define Execution Plan
-	engine.SetExecutionPlan(func(ctx goke.ExecutionContext, d time.Duration) {
+	goke.Plan(ecs, func(ctx goke.ExecutionContext, d time.Duration) {
 		// Run data updates in parallel
 		ctx.RunParallel(d, rollSys, betSys)
 		ctx.Sync()
-
 		// Run judgment logic
 		ctx.Run(judgeSys, d)
-
 		// Crucial: Sync applies the Winner tag from judgeSys
 		ctx.Sync()
-
 		// Now the display system will see the entities in vWinners
 		ctx.Run(displayWinnerSys, d)
 	})
@@ -189,11 +191,10 @@ func main() {
 	// 6. Simulation Loop
 	fmt.Println("Starting GOKe Dice Game Simulation...")
 	for !gameFinished {
-		engine.Tick(16 * time.Millisecond)
+		goke.Tick(ecs, 16*time.Millisecond)
 		time.Sleep(200 * time.Millisecond)
 	}
 
 	fmt.Println("Simulation ended.")
 }
-
 ```
