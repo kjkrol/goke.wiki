@@ -49,9 +49,9 @@ Constant-time archetype masks make it cheap to filter and update large numbers o
 ## Documentation Index
 
 * [Getting Started with GOKe](Getting-Started-with-GOKe) — installation, entities & components, queries, systems, command buffers, and a full runnable example
-* Core Concepts: Archetypes & Queries — *planned*
-* Systems & Execution Planning — *planned*
-* Benchmark Results — see [BENCHMARKS.md](https://github.com/kjkrol/goke/blob/main/BENCHMARKS.md) in the repository for now
+* [Core Concepts: Archetypes & Queries](Core-Concepts-Archetypes-and-Queries) — why components live in columns, how archetypes and the archetype graph work, and what a `Query` actually matches
+* [Systems & Execution Planning](Systems-and-Execution-Planning) — systems, the per-system `CmdBuf`, `Sync()` semantics, and the parallelism rules `RunParallel` does and doesn't enforce for you
+* [Benchmark Results](Benchmark-Results) — measured cost of migrations, queries, and batch creation across population sizes, with a pointer to the full tables in [BENCHMARKS.md](https://github.com/kjkrol/goke/blob/main/BENCHMARKS.md)
 
 ## Where to Look Next
 
