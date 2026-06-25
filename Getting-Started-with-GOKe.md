@@ -55,19 +55,19 @@ factory.Create(1)      // request 1 entity
 factory.Next()         // advance to the (only) batch
 entityID := factory.IDs[0]
 
-cur := &factory.Cursor
-pos.Slice(cur)[0] = Position{X: 0, Y: 0}
-vel.Slice(cur)[0] = Velocity{X: 1, Y: 1}
+cursor := factory.Cursor
+pos.Slice(cursor)[0] = Position{X: 0, Y: 0}
+vel.Slice(cursor)[0] = Velocity{X: 1, Y: 1}
 ```
 
 `factory.Create(n)` followed by a `for factory.Next() { ... }` loop is the pattern for larger batches — each `Next()` call may yield a different chunk-sized slice, so index into `factory.IDs` and `comp.Slice(cur)` together:
 
 ```go
 factory.Create(1000)
-cur := &factory.Cursor
+cursor := &factory.Cursor
 for factory.Next() {
-    velocities := vel.Slice(cur)
-    for i := range factory.IDs {
+    velocities := vel.Slice(cursor)
+    for i := range cursor.IDs {
         velocities[i] = Velocity{X: 1, Y: 0}
     }
 }
@@ -84,10 +84,7 @@ query := ecs.NewQueryBuilder(&pos, &vel).Build()
 `Include[T]()` and `Exclude[T]()` add filter-only constraints that don't occupy a tracked column:
 
 ```go
-query := ecs.
-    NewQueryBuilder(&pos, &vel).
-    Exclude(goke.Exclude[Processed]()).
-    Build()
+query := ecs.NewQueryBuilder(&pos, &vel).Exclude(goke.Exclude[Processed]()).Build()
 ```
 
 A `Query` supports three access patterns, all driven by `query.Cursor`:
@@ -95,13 +92,15 @@ A `Query` supports three access patterns, all driven by `query.Cursor`:
 * **`All()` + `Next()`** — bulk, chunk-at-a-time iteration. Fastest path; use it for "process every matching entity".
 * **`Pick(ids)` + `Next()`** — iterate a known subset of entities.
 * **`Seek(id)`** — direct, single-entity lookup; returns `false` if the entity doesn't match.
+* **`SeekH(id)`** — direct, single-entity lookup from homogeneous Archetype; returns `false` if the entity doesn't match.
 
 ```go
 query.All()
+cursor = query.Cursor()
 for query.Next() {
-    positions := pos.Slice(&query.Cursor)
-    velocities := vel.Slice(&query.Cursor)
-    for i := range query.Cursor.IDs {
+    positions := pos.Slice(cursor)
+    velocities := vel.Slice(cursor)
+    for i := range cursor.IDs {
         positions[i].X += velocities[i].X
         positions[i].Y += velocities[i].Y
     }
@@ -110,7 +109,7 @@ for query.Next() {
 
 ```go
 if query.Seek(entityID) {
-    p := pos.At(&query.Cursor) // *Position, not a slice
+    p := pos.At(query.Cursor()) // *Position, not a slice
     fmt.Println(p.X, p.Y)
 }
 ```
@@ -124,10 +123,11 @@ A system is a unit of per-tick logic. The functional form is usually enough:
 ```go
 movementSystem := ecs.RegSysFn(func(_ *goke.CmdBuf, d time.Duration) {
     query.All()
+    cursor := query.Cursor()
     for query.Next() {
-        positions := pos.Slice(&query.Cursor)
-        velocities := vel.Slice(&query.Cursor)
-        for i := range query.Cursor.IDs {
+        positions := pos.Slice(cursor)
+        velocities := vel.Slice(cursor)
+        for i := range cursor.IDs {
             positions[i].X += velocities[i].X
             positions[i].Y += velocities[i].Y
         }
@@ -146,8 +146,9 @@ processedID := goke.RegComp[Processed](ecs)
 
 billing := ecs.RegSysFn(func(cb *goke.CmdBuf, d time.Duration) {
     query.All()
+    cursor := query.Cursor()
     for query.Next() {
-        for _, id := range query.Cursor.IDs {
+        for _, id := range cursor.IDs {
             // ... compute ...
             goke.CmdBufAddComp(cb, id, processedID, Processed{})
         }
@@ -249,15 +250,15 @@ func main() {
 	vWinners := ecs.NewQueryBuilder().Include(goke.Include[Winner]()).Build()
 	diceQuery := ecs.NewQueryBuilder(&dice).Build()
 
-	diceCursor := &vDice.Cursor
-	playerCursor := &vPlayers.Cursor
+	diceCursor := vDice.Cursor()
+	playerCursor := vPlayers.Cursor()
 
 	// System A: roll the dice
 	rollSys := ecs.RegSysFn(func(cb *goke.CmdBuf, d time.Duration) {
 		vDice.All()
 		for vDice.Next() {
 			diceSlice := dice.Slice(diceCursor)
-			for i := range vDice.Cursor.IDs {
+			for i := range diceCursor.IDs {
 				diceSlice[i].Value = rand.Intn(6) + 1
 			}
 		}
@@ -268,7 +269,7 @@ func main() {
 		vPlayers.All()
 		for vPlayers.Next() {
 			players := player.Slice(playerCursor)
-			for i := range vPlayers.Cursor.IDs {
+			for i := range playerCursor.IDs {
 				players[i].Bet = rand.Intn(6) + 1
 			}
 		}
@@ -282,13 +283,13 @@ func main() {
 		turnCounter++
 
 		diceQuery.Seek(diceEnt)
-		diceComp := dice.At(&diceQuery.Cursor)
+		diceComp := dice.At(diceQuery.Cursor())
 		fmt.Printf("Turn %d | Dice Result: %d\n", turnCounter, diceComp.Value)
 
 		vPlayers.All()
 		for vPlayers.Next() {
 			players := player.Slice(playerCursor)
-			for i, entityID := range vPlayers.Cursor.IDs {
+			for i, entityID := range playerCursor.IDs {
 				bet := players[i].Bet
 				fmt.Printf("   Player %d bet: %d\n", entityID, bet)
 				if bet == diceComp.Value {
@@ -303,7 +304,7 @@ func main() {
 	displayWinnerSys := ecs.RegSysFn(func(cb *goke.CmdBuf, d time.Duration) {
 		vWinners.All()
 		for vWinners.Next() {
-			for _, e := range vWinners.Cursor.IDs {
+			for _, e := range vWinners.Cursor().IDs {
 				fmt.Printf("VICTORY! Entity %d is marked as a Winner!\n", e)
 			}
 		}
