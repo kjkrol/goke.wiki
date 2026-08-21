@@ -4,40 +4,43 @@
 
 ## Environment
 
-Measured on an **Apple M1 Max (10-core)**, 64 GB RAM, Go 1.26.4. As with any benchmark, treat absolute numbers as relative comparisons within this hardware/Go-version combination, not universal constants.
+Measured on an **Intel Core i5-8265U**, Go 1.27.0, Linux. Earlier published numbers on this page were from an Apple M1 Max — those are gone, not kept alongside these: different hardware, not a fair comparison, so replacing them outright avoids implying otherwise. A wider-population (2²⁰) sweep isn't currently run on this machine — the table below is a fixed-population snapshot, not a scaling curve.
 
 ## What's Measured
 
-`Factory.Create`, `Query.All`, and `Editor` operations (`Add`/`AddTags`/`Del`/`Mix`) are swept across **2¹⁰ (1,024)** and **2²⁰ (1,048,576)** entities. `Query.Pick`/`Query.Seek` are measured at a fixed population of 1,024 with a 100-entity subset (both sorted and randomly-sampled order); entity `Remove` is measured at a fixed population of 100,000.
+All operations below are benchmarked at a population of **1,024** entities, except `Remove Entity` (100,000) and `Factory.Create` (which accumulates to 1,024 across the run).
 
 ## Headline Numbers
 
-| Category | Operation | Cost (2¹⁰–2²⁰ entities) | Allocs | Why |
+| Category | Operation | Observed Cost | Allocs | Why |
 | :--- | :--- | :--- | :--- | :--- |
-| Iteration | `Query.All` | 0.32 – 3.41 ns/entity | 0 | Linear SoA, 0–10 tracked components |
-| Subset query | `Query.Pick` (1,024 pop.) | 3.6 – 11.2 ns/entity | 0 | Per-entity index lookup + pointer math |
-| Direct access | `Query.Seek` (1,024 pop.) | 2.9 – 10.7 ns/entity | 0 | O(1) index lookup, ignores include/exclude mask |
-| Structural | `Factory.Create` | 3.9 – 9.0 ns/entity | 0–1 | Chunk-shaped batch writes |
-| Structural | `Editor` Add component | 32 – 90 ns/op | 0 at 2¹⁰; grows with N at 2²⁰ | Archetype migration, 1 → 1+N components |
-| Structural | `Editor` Add tag | 30 – 71 ns/op | 0 at 2¹⁰; grows with N at 2²⁰ | Archetype migration, zero-size component |
-| Structural | `Editor` Remove component | 83 – 110 ns/op | 0 at 2¹⁰; grows with N at 2²⁰ | Archetype migration, 10 → 10−N components |
-| Lifecycle | Remove entity (pop. 100,000) | 3.2 ns/op | 0 | Swap-and-pop + index recycling |
+| Iteration | `Query.All` | 0.39 – 4.18 ns/entity | 0 | Linear SoA, 0–10 tracked components |
+| Subset query | `Query.Pick` | 5.8 – 19.0 ns/entity | 0 | Per-entity index lookup + pointer math |
+| Direct access | `Query.Seek` | 4.4 – 18.7 ns/entity | 0 | O(1) index lookup, checked against the mask |
+| Direct access | `Query.SeekH` | 2.2 – 16.2 ns/entity | 0 | Skips the mask/liveness check `Seek` does, for a batch already known to share one archetype |
+| Structural | `Factory.Create` | 8.0 – 18.8 ns/entity | 0–1 | Chunk-shaped batch writes |
+| Structural | `Editor` Add component | 5.9 – 18.7 ns/entity | 0 (grows past N=8) | Archetype migration, 1 → 1+N components |
+| Structural | `Editor` Add tag | 5.6 – 12.9 ns/entity | 0 | Archetype migration, zero-size component |
+| Structural | `Editor` Remove component | 14.1 – 19.4 ns/entity | 0 (grows at N=1) | Archetype migration, 10 → 10−N components |
+| Structural | `ValueEditor` Add component + value | 6.2 – 43.7 ns/entity | 0 | Archetype migration, plus a per-entity value write in the same pass |
+| Structural | `Remover` bulk remove | 14.4 – 86.2 ns/entity | 0 | `CmdBuf`-batched migration, one `Sync` per matched chunk |
+| Lifecycle | Remove entity (pop. 100,000) | 101.7 ns/op | 0 | Swap-and-pop + index recycling |
 
 ## What These Numbers Mean in Practice
 
-**Migration cost tracks archetype width, not edit size.** `Editor.Add` starting from a slim 1-component archetype stays under 100 ns even adding 10 more components; `Editor.Del` starting from a wide 10-component archetype costs over 80 ns to remove just *one*. The cost comes from touching every column the source/destination archetype tracks — not from how many fields the specific edit changes. This matters when designing component layouts: if you'll be migrating an entity frequently (adding/removing a "state" tag every tick, say), keep the rest of that entity's component set as narrow as the design allows.
+**Migration cost tracks archetype width, not edit size.** `Editor` adding to a slim 1-component archetype stays cheap even growing toward 8+ components; removing from a wide 10-component archetype starts allocating after just one field is dropped. The cost comes from touching every column the source/destination archetype tracks — not from how many fields the specific edit changes. This matters when designing component layouts: if you'll be migrating an entity frequently (adding/removing a "state" tag every tick, say), keep the rest of that entity's component set as narrow as the design allows.
 
-**Per-entity structural cost is scale-independent — but allocations aren't.** `Add`/`AddTags`/`Del`/`Mix` cost roughly the same per entity whether the world has 1,024 or 1,048,576 entities. At 1,024 entities the benchmark cycles between two already-allocated archetype shapes, so steady state reports 0 allocs/op (chunk slabs get reused via a kept "spare" slot rather than freed and reallocated). At 1,048,576 entities, each repetition actually grows or shrinks an archetype spanning the whole population, so real allocation work happens — that's expected, not a regression.
+**`ValueEditor`'s extra cost over a plain `Editor` add is the per-entity value write, not the migration.** It's doing the same archetype move `Editor` does, plus writing a caller-computed value into the newly-added column during the same pass — the wider range (6.2–43.7 ns/entity) reflects how expensive that computed value is to produce, not the migration mechanics.
 
-**`Query.All` slows down once the working set outgrows cache.** At higher component counts, per-entity cost at 2²⁰ entities runs roughly 1.4–1.8× the 2¹⁰ cost — once ~10 components × ~1M rows no longer fits in cache, chunk-to-chunk pointer hops stop being free. Both scales stay branch-free and zero-allocation; this is a cache-locality effect, not an algorithmic regression. It's the reason GOKe's docs describe iteration cost as "predictable", not "constant" — predictable in the sense that it scales with known, documented mechanics (component count × cache pressure), not in the sense of being flat.
+**`Remover`'s bulk remove amortizes `Sync` cost across a whole matched chunk.** One `Commit` per chunk, not one `CmdBuf.RemoveOne` per entity — see [Bulk Operations and When to Use Them](Bulk-Operations-and-When-to-Use-Them) for when that batching is (and isn't) the right tool.
 
-**Access pattern barely matters for `Pick`/`Seek`.** Randomly-sampled entity order costs almost the same as creation order for both — the hot path is dominated by direct record lookup and pointer arithmetic, not by whether nearby entities happen to be nearby in memory. This is a direct consequence of O(1) array-indexed entity lookup rather than a hash map.
+**`SeekH` trades a safety check for speed.** It skips the archetype-match and liveness verification `Seek` does on every call, on the assumption the caller already established both via a prior `Seek` — that's why it's consistently the cheapest direct-access path in the table, and why it's documented as returning `false` (not silently misbehaving) if that assumption turns out to be wrong.
 
-**Zero allocations on every query path, at every scale tested.** `Query.All`, `Pick`, and `Seek` all report 0 B/op / 0 allocs/op regardless of component count or population size.
+**Zero allocations on every query path.** `Query.All`, `Pick`, `Seek`, and `SeekH` all report 0 B/op / 0 allocs/op at the tested population.
 
 ## Comparing Against Other Go ECS Libraries
 
-Cross-framework numbers (Arche, Donburi, Ento, and others) are maintained separately in [go-ecs-benchmarks](https://github.com/mlange-42/go-ecs-benchmarks) by [@mlange-42](https://github.com/mlange-42), to avoid bias from differently-shaped local benchmarks. Before drawing conclusions from that project, check which GOKe version (git tag) it's comparing against — published results can lag behind GOKe's `main` branch.
+Cross-framework numbers (Arche, Donburi, Ento, and others) are maintained separately in [go-ecs-benchmarks](https://github.com/mlange-42/go-ecs-benchmarks) by [@mlange-42](https://github.com/mlange-42), to avoid bias from differently-shaped local benchmarks. Before drawing conclusions from that project, check which GOKe version (git tag) it's comparing against — published results can lag behind GOKe's `main` branch, and (as above) the machine they were run on matters as much as the version.
 
 ## Reproducing Locally
 
@@ -60,5 +63,6 @@ go test -bench='^Benchmark_Factory_Create$' -benchmem -benchtime=50000x -count=5
 ## Related Pages
 
 * [Core Concepts: Archetypes & Queries](Core-Concepts-Archetypes-and-Queries) — why migration cost depends on archetype width
+* [Bulk Operations and When to Use Them](Bulk-Operations-and-When-to-Use-Them) — `Editor`/`ValueEditor`/`Remover` vs `CmdBuf.AddOne`/`RemoveOne`, the choice these numbers inform
 * [Systems & Execution Planning](Systems-and-Execution-Planning) — how `CmdBuf`/`Editor` trigger the migrations measured above
 * [BENCHMARKS.md](https://github.com/kjkrol/goke/blob/main/BENCHMARKS.md) — full per-component-count tables and methodology

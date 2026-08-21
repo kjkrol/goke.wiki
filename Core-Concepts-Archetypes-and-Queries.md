@@ -8,7 +8,7 @@ An entity is a `uid.UID64` — a 64-bit value packing an **index** and a **gener
 
 ## Components Are Columns, Not Fields on an Object
 
-A component is a plain Go struct (`Position{X, Y float32}`). When you call `RegComp[T](ecs)`, GOKe assigns that type a `CompID` (an integer, capped at 128 distinct types by default — see [Limitations](https://github.com/kjkrol/goke#limitations)) and records its size/alignment. That's it for "registration" — the type itself doesn't move anywhere yet.
+A component is a plain Go struct (`Position{X, Y float32}`). When you call `ecs.RegComp[T]()`, GOKe assigns that type a `CompID` (an integer, capped at 128 distinct types by default — see [Limitations](https://github.com/kjkrol/goke#limitations)) and records its size/alignment. That's it for "registration" — the type itself doesn't move anywhere yet. Most code never calls `RegComp` directly — `Factory`/`QueryBuilder` resolve a component type automatically the first time you pass a `Comp[T]` handle to them.
 
 Components only get a physical home once an entity *has* them. Storage is column-oriented (Structure of Arrays): all `Position` values for entities sharing the same composition live packed together in one array, all `Velocity` values in another. There is no per-entity struct holding `{pos, vel, ...}` — that's the OOP layout GOKe deliberately avoids, because it scatters reads across cache lines when you only need one field across many entities.
 
@@ -18,13 +18,13 @@ An **archetype** is the set of entities that currently have *exactly* the same s
 
 * An entity with `{Position, Velocity}` lives in a different archetype than one with `{Position, Velocity, Health}` — even though the second is a superset.
 * `Factory`, `Query`, and `Editor` all operate in terms of archetypes, not individual entities:
-  * `ecs.NewFactory(&pos, &vel)` resolves (or creates) the `{Position, Velocity}` archetype and writes new entities straight into its columns.
-  * `ecs.NewQueryBuilder(&pos, &vel).Build()` finds every archetype whose mask is a superset of `{Position, Velocity}` (and not excluded), and remembers that list.
-  * `Editor.Update` moves a single entity from its current archetype to a different one — this is called a **migration**.
+  * `si.NewFactory(&pos, &vel)` resolves (or creates) the `{Position, Velocity}` archetype and writes new entities straight into its columns.
+  * `si.NewQueryBuilder(&pos, &vel).Build()` finds every archetype whose mask is a superset of `{Position, Velocity}` (and not excluded), and remembers that list.
+  * `Editor`/`ValueEditor`/`Remover`, applied via `Query.BeginMigrate`, move a batch of entities from their current archetype to a different one in one pass — this is called a **migration**.
 
 ### Why Adding/Removing a Component Is a Migration, Not a Field Write
 
-Because columns are grouped per-archetype, adding `Health` to an entity means its `Position`/`Velocity` values must move from the `{Position, Velocity}` table into the `{Position, Velocity, Health}` table — a different physical location. That move is what `Editor.Update` and a buffered `CmdBufAddComp` actually do under the hood. It is not free, but it is **O(width of source/destination archetype)**, not O(population) — see [Benchmark Results](Benchmark-Results) for the actual cost curve, and note that it's driven by how *wide* the archetypes involved are, not by how many fields a single edit touches.
+Because columns are grouped per-archetype, adding `Health` to an entity means its `Position`/`Velocity` values must move from the `{Position, Velocity}` table into the `{Position, Velocity, Health}` table — a different physical location. That move is what `Editor`/`CmdBuf.AddOne` actually do under the hood, whichever one you reach for — see [Bulk Operations and When to Use Them](Bulk-Operations-and-When-to-Use-Them) for which is which. It is not free, but it is **O(width of source/destination archetype)**, not O(population) — see [Benchmark Results](Benchmark-Results) for the actual cost curve, and note that it's driven by how *wide* the archetypes involved are, not by how many fields a single edit touches.
 
 The **archetype graph** caches these transitions: the first time an entity moves from archetype A to archetype B by adding component X, that edge (`A --add X--> B`) is recorded. Every subsequent entity making the same A→B transition follows the cached edge — a single array lookup instead of resolving the target archetype from scratch.
 
@@ -38,13 +38,14 @@ A `Query` (internally `Matcher`) doesn't search entity-by-entity. At build time 
 
 For each matching archetype, the query precomputes the byte offset of every tracked column ahead of time (a `BakedTable`). This is why iteration is pure pointer arithmetic with no per-entity column lookup or hashing.
 
-### The Three Access Patterns
+### The Access Patterns
 
 | Pattern | Use when | Cost shape |
 |:---|:---|:---|
 | `All()` + `Next()` | Processing every entity matching the query | Linear in matched population; chunk-at-a-time, cache-friendly |
 | `Pick(ids)` + `Next()` | You already have a specific subset of entity IDs to process | Per-entity index resolution; no benefit from contiguous storage |
-| `Seek(id)` | You need exactly one entity's data, right now | O(1) index lookup; ignores the query's archetype list — checked directly against the mask |
+| `Seek(id)` | You need exactly one entity's data, right now | O(1) index lookup; checked against the mask, so it correctly reports `false` for an entity that doesn't match |
+| `SeekH(id)` | Repeated single-entity lookups already known to share one archetype (e.g. a batch just resolved by a prior `Seek`) | O(1), skips the mask/liveness check `Seek` does — assumes the caller already knows it's valid |
 
 `Include[T]()` / `Exclude[T]()` only affect *which* archetypes match — they never give you a data column. Use them for "must have / must not have" filters where you don't need to read the component's value (e.g. excluding entities tagged `Processed`).
 
@@ -55,5 +56,6 @@ A struct with no fields (`type Winner struct{}`) is a perfectly normal component
 ## Related Pages
 
 * [Getting Started with GOKe](Getting-Started-with-GOKe) — hands-on walkthrough of the API surface described conceptually above
+* [Bulk Operations and When to Use Them](Bulk-Operations-and-When-to-Use-Them) — `Editor`/`ValueEditor`/`Remover` (batch migration) vs `CmdBuf.AddOne`/`RemoveOne` (single entity)
 * [Systems & Execution Planning](Systems-and-Execution-Planning) — how `CmdBuf`-buffered migrations interact with parallel systems and `Sync()`
-* [Benchmark Results](Benchmark-Results) — measured cost of archetype migrations, `Query.All`/`Pick`/`Seek`, and `Factory.Create` across population sizes
+* [Benchmark Results](Benchmark-Results) — measured cost of archetype migrations, `Query.All`/`Pick`/`Seek`/`SeekH`, and `Factory.Create` across population sizes
