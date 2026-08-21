@@ -1,5 +1,9 @@
 # Welcome to the GOKe Wiki
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/kjkrol/goke/main/.github/docs/img/logo.png" alt="GOKe Logo" width="300">
+</p>
+
 **GOKe** is a type-safe, archetype-based [Entity Component System](https://en.wikipedia.org/wiki/Entity_component_system) (ECS) for Go. It uses a **Structure of Arrays (SoA)** storage model and Data-Oriented Design principles for cache-friendly iteration and zero-allocation hot paths.
 
 ```bash
@@ -14,7 +18,7 @@ GOKe requires **Go 1.27+**.
 * **Zero-allocation hot paths:** chunk-based storage with direct pointer arithmetic — no GC pressure during iteration or component access.
 * **Type-safe generics, no reflection at runtime:** `Comp[T]` gives typed read/write access; `RegComp[T]` is the only place `reflect` is used, once per type at startup.
 * **O(1) component lookup:** entity-to-storage is a direct array index, not a hash map.
-* **Safe entity recycling:** 64-bit generational IDs (`uid.UID64`) detect stale references after an entity is removed.
+* **Safe entity recycling:** 64-bit generational IDs (`uid.UID64`, from [`github.com/kjkrol/uid`](https://github.com/kjkrol/uid) — GOKe's only external engine dependency) detect stale references after an entity is removed, and reserve 8 bits a host library can repurpose as its own per-entity tag. See [Architecture](Architecture) for both.
 * **Deferred structural changes:** `CmdBuf` queues add/remove component and entity removal during a tick; changes apply at explicit `Sync()` points, so parallel systems never race.
 * **Batch or single-entity structural edits:** `Editor`/`ValueEditor`/`Remover` migrate a whole `Query`-matched chunk in one pass; `CmdBuf.AddOne`/`RemoveOne`/`RemoveCompOne` handle one entity reached without a query — see [Bulk Operations and When to Use Them](Bulk-Operations-and-When-to-Use-Them).
 * **World persistence:** `Pause`/`Save`/`Load` round-trip the whole world — components, archetypes, entity identity — to a file; components are matched by name on load, not registration order. See [Persistence: Save and Load](Persistence-Save-and-Load).
@@ -40,18 +44,19 @@ Constant-time archetype masks make it cheap to filter and update large numbers o
 |:---|:---|:---|
 | Entity | `uid.UID64` | A 64-bit generational ID — index + generation, recycled safely after removal |
 | Component | plain Go struct | Pure data, registered once via `ecs.RegComp[T]()` |
-| `Comp[T]` | generic struct | Typed handle to a component column; reused across `Factory`, `Query`, `Editor` |
-| `SysInit` | struct, passed to `System.Init` | The only way to get `NewFactory`/`NewQueryBuilder`/`RegComp` — construction flows through systems, not `*ECS` directly |
-| `Factory` | `si.NewFactory(...)` | Bulk entity creation for one archetype, chunk-based writes |
-| `Query` | `si.NewQueryBuilder(...).Build()` | Filters entities by component mask; iterate via `All`/`Pick`, or look up one via `Seek`/`SeekH` |
-| `Editor` / `ValueEditor` / `Remover` | `query.NewEditorBuilder(...).Build()`, etc. | Batch add/remove components or entities for a `Query`-matched chunk in one migration |
-| `System` / `SystemFn` | interface / struct | A unit of per-tick logic; `SystemFn{OnInit, OnUpdate}` covers most cases without a named type |
-| `CmdBuf` | `*goke.CmdBuf` | Buffers structural changes raised inside a system; flushed on `ctx.Sync()` |
-| `Plan` | `ecs.SetPlan(...)` | Declares execution order: `ctx.Run`, `ctx.RunParallel`, `ctx.Sync` |
-| `Module` | interface, `ecs.RegModule(...)` | Bundles a set of systems and the components they own behind one value |
+| Component handle | `Comp[T]` | Typed handle to a component column; reused across `Factory`, `Query`, `Editor` |
+| System construction context | `*SysInit` | The only way to get `NewFactory`/`NewQueryBuilder`/`RegComp` — construction flows through systems, not `*ECS` directly |
+| Bulk entity creation | `*Factory` (via `si.NewFactory(...)`) | Bulk entity creation for one archetype, chunk-based writes |
+| Entity query | `*Query` (via `si.NewQueryBuilder(...).Build()`) | Filters entities by component mask; iterate via `All`/`Pick`, or look up one via `Seek`/`SeekH` |
+| Batch structural edit | `*Editor` / `*ValueEditor` / `*Remover` (via `query.NewEditorBuilder(...).Build()`, etc.) | Batch add/remove components or entities for a `Query`-matched chunk in one migration |
+| Per-tick logic unit | `System` (interface) / `SystemFn` (struct) | A unit of per-tick logic; `SystemFn{OnInit, OnUpdate}` covers most cases without a named type |
+| Structural change buffer | `*goke.CmdBuf` | Buffers structural changes raised inside a system; flushed on `ctx.Sync()` |
+| Execution plan | `Plan` (func, via `ecs.SetPlan(...)`) | Declares execution order: `ctx.Run`, `ctx.RunParallel`, `ctx.Sync` |
+| System/component bundle | `Module` (interface, via `ecs.RegModule(...)`) | Bundles a set of systems and the components they own behind one value |
 
 ## Documentation Index
 
+* [Architecture](Architecture) — how GOKe's internal packages are layered, and what each one depends on
 * [Getting Started with GOKe](Getting-Started-with-GOKe) — installation, entities & components, queries, systems, command buffers, and a full runnable example
 * [Core Concepts: Archetypes & Queries](Core-Concepts-Archetypes-and-Queries) — why components live in columns, how archetypes and the archetype graph work, and what a `Query` actually matches
 * [Systems & Execution Planning](Systems-and-Execution-Planning) — systems, the per-system `CmdBuf`, `Sync()` semantics, and the parallelism rules `RunParallel` does and doesn't enforce for you
