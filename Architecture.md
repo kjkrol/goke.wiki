@@ -104,7 +104,7 @@ and it's worth knowing two things about it beyond "detects stale references":
   the pool's bookkeeping (next index, per-index generations, free list) as plain data;
   `UID64Pool.Restore(...)` replaces it. This is exactly what lets GOKe's own [Save and Load](Persistence-Save-and-Load)
   hand back the *same* `uid.UID64` values after a round trip, instead of renumbering entities on load.
-* **8 of the 64 bits are reserved for user-defined metadata**, carved up via `uid.NewMetaSegment(length, offset)` — untouched by the pool, free for a host library to stash its own small per-entity tag on an id it's already passing around. Example: [`gokg`](https://github.com/kjkrol/gokg) (the spatial-index library [gokebiten](https://github.com/kjkrol/gokebiten) uses) spends 2 of those bits tagging which AABB fragment a grid entry belongs to — see [`spatial/entry_id.go`](https://github.com/kjkrol/gokg/blob/main/spatial/entry_id.go).
+* **8 of the 64 bits are reserved for user-defined metadata**, carved up via `uid.NewMetaSegment(length, offset)` — untouched by the pool, free for a host library to stash its own small per-entity tag on an id it's already passing around. Example: an earlier version of [`aabbworld`](https://github.com/kjkrol/aabbworld) (the spatial-index library [gram](https://github.com/kjkrol/gram) uses) spent 2 of those bits tagging which AABB fragment a grid entry belonged to; its current grid keeps the fragments beside the id instead, leaving all 8 bits to the game.
 
 ## Related Pages
 

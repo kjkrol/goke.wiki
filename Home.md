@@ -27,7 +27,7 @@ GOKe requires **Go 1.27+**.
 ## Strategic Use Cases
 
 ### 🎮 Game Development
-GOKe pairs naturally with rendering engines such as [Ebitengine](https://ebitengine.org/): GOKe owns world state, logic, and large numbers of entities (bullets, particles, enemies); the renderer reads it each frame. See [**gokebiten**](https://github.com/kjkrol/gokebiten), a companion repository with an Ebitengine integration layer (collision detection, kinematics, spatial partitioning, rendering) and a runnable collision-simulation demo driving thousands of AABBs.
+GOKe pairs naturally with rendering engines such as [Ebitengine](https://ebitengine.org/): GOKe owns world state, logic, and large numbers of entities (bullets, particles, enemies); the renderer reads it each frame. See [**gram**](https://github.com/kjkrol/gram) (formerly gokebiten), a companion game engine over GOKe and Ebitengine — a world of moving boxes, collisions, sight, a board with pathfinding — with runnable demos, one of them driving thousands of colliding AABBs.
 
 ### 🧬 High-Mass Simulations
 Crowd simulations, particle systems, agent-based models — the linear SoA layout keeps memory tightly packed, minimizing cache misses as entity counts grow.
@@ -69,7 +69,7 @@ Constant-time archetype masks make it cheap to filter and update large numbers o
 * **README** — [github.com/kjkrol/goke](https://github.com/kjkrol/goke#readme) covers performance numbers, architecture layering, and the project roadmap.
 * **API Reference** — [pkg.go.dev/github.com/kjkrol/goke/v3](https://pkg.go.dev/github.com/kjkrol/goke/v3).
 * **Runnable examples** — [examples/](https://github.com/kjkrol/goke/tree/main/examples) in the repository (`simple-demo`, `mini-demo`, `parallel-demo`, `module-demo`, `single-entity-demo`, `bulk-edit-demo`, `persistence-demo`).
-* **gokebiten** — [github.com/kjkrol/gokebiten](https://github.com/kjkrol/gokebiten), the Ebitengine integration layer and collision-simulation demo.
+* **gram** — [github.com/kjkrol/gram](https://github.com/kjkrol/gram), the Ebitengine game engine built on GOKe, with a collision-simulation demo.
 
 ---
 *Keywords: Go ECS, Golang Entity Component System, Data-Oriented Design Go, Archetype ECS, GOKe Engine.*
